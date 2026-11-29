@@ -6,7 +6,8 @@ Source: https://github.com/ENVYFGC/GGSTheater
 Copyright (C) 2026 ENVY. Licensed under GPL-3.0 (see LICENSE).
 
 - Search online replays by player name, characters, match type (All / Duel Tower / Ranked), rank and floor.
-- Player page: avatar, comment, rank and DR/RP per character, rating chart, match history grouped into sets, matchups.
+- Player page in the style of Rating Update / puddle.farm: avatar, comment, rank and DR/RP per character, rating chart,
+  match history grouped into sets, matchups.
 - Add replays to a list, then play them all or record them with OBS. Recording starts at Duel 1, stops at the last frame,
   and the video is named after the players.
 - Game window: normal, minimized, or moved off-screen ("headless") while replays run.
@@ -70,6 +71,8 @@ GGSTheater.exe --steam-login             refresh the online session
 
 ## Credits
 
-- [puddle-farm](https://github.com/nemasu/puddle-farm): Steam web-API login, profile and avatar requests, match history sets
+- [Rating Update](https://github.com/halvnykterist/rating-update) by halvnykterist and its successor
+  [puddle-farm](https://github.com/nemasu/puddle-farm) by nemasu: the player page layout; puddle-farm also for the
+  Steam web-API login, profile and avatar requests, and match history sets
 - [totsugeki](https://github.com/optix2000/totsugeki): the idea of cutting the title screen server calls
 - [Dear ImGui](https://github.com/ocornut/imgui) (MIT), zlib
