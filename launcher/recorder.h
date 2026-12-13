@@ -355,6 +355,26 @@ inline std::string ReadStatus(const fs::path& statusPath)
     return all;
 }
 
+inline bool HasStatusEvent(const std::string& all, const char* event, const char* detailPrefix = "")
+{
+    const size_t el = strlen(event), dl = strlen(detailPrefix);
+    size_t pos = 0;
+    while (pos < all.size()) {
+        size_t end = all.find('\n', pos);
+        if (end == std::string::npos) end = all.size();
+        const size_t sp = all.find(' ', pos);
+        if (sp != std::string::npos && sp < end && sp > pos && all.find_first_not_of("0123456789", pos) == sp) {
+            const size_t ev = sp + 1;
+            if (ev + el <= end && all.compare(ev, el, event) == 0 && (ev + el == end || all[ev + el] == ' ' || all[ev + el] == '\r')) {
+                const size_t d = ev + el + 1;
+                if (!dl || (d + dl <= end && all.compare(d, dl, detailPrefix) == 0)) return true;
+            }
+        }
+        pos = end + 1;
+    }
+    return false;
+}
+
 inline std::wstring SafeFileName(std::wstring s)
 {
     for (wchar_t& c : s)
@@ -395,8 +415,8 @@ inline int RecordReplay(Recorder& r, const fs::path& statusPath, HANDLE game, HA
             shown = all.size();
         }
         if (!captureSet) captureSet = PointCaptureAtGame(r);
-        if (all.find(" error ") != std::string::npos) { Restore(r); return 7; }
-        if (!recording && all.find(" duel1 ") != std::string::npos) {
+        if (HasStatusEvent(all, "error")) { Restore(r); return 7; }
+        if (!recording && HasStatusEvent(all, "duel1")) {
             recording = true;
             if (!captureSet) captureSet = PointCaptureAtGame(r);
             bool started = false;
@@ -415,9 +435,14 @@ inline int RecordReplay(Recorder& r, const fs::path& statusPath, HANDLE game, HA
             }
             printf("Recording.\n");
         }
-        if (recording && all.find(" end ") != std::string::npos) {
+        if (!recording && HasStatusEvent(all, "left")) { Restore(r); return 7; }
+        if (recording && (HasStatusEvent(all, "end") || HasStatusEvent(all, "left"))) {
             std::string path;
             if (r.Req("StopRecord", "", resp)) path = ObsClient::Field(resp, "\"outputPath\"");
+            for (int i = 0; i < 300; ++i) {
+                if (r.Req("GetRecordStatus", "", resp) && ObsClient::Field(resp, "\"outputActive\"") == "false") break;
+                Sleep(100);
+            }
             path = RenameRecording(path, wantedName());
             printf("Saved: %s\n", path.empty() ? "(OBS did not report a file)" : path.c_str());
             Restore(r);

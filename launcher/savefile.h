@@ -64,6 +64,7 @@ inline bool Inflate(const std::vector<uint8_t>& in, std::vector<uint8_t>& out)
         r = inflate(&s, Z_NO_FLUSH);
         if (r != Z_OK && r != Z_STREAM_END) { inflateEnd(&s); return false; }
         out.insert(out.end(), chunk, chunk + (sizeof(chunk) - s.avail_out));
+        if (out.size() > (8u << 20)) { inflateEnd(&s); return false; }
         if (r == Z_OK && s.avail_in == 0 && s.avail_out != 0) break;
     }
     inflateEnd(&s);
@@ -73,8 +74,12 @@ inline bool Inflate(const std::vector<uint8_t>& in, std::vector<uint8_t>& out)
 inline bool DecryptReplaySave(const fs::path& sav, std::vector<uint8_t>& raw, std::string& err)
 {
     std::vector<uint8_t> a;
+    std::error_code sizeErr;
+    const auto fileSize = fs::file_size(sav, sizeErr);
+    if (!sizeErr && fileSize > (8u << 20)) { err = "file too large for a replay save"; return false; }
     if (!ReadAll(sav, a)) { err = "cannot read file"; return false; }
-    if (a.size() >= 4 && memcmp(a.data(), "REPL", 4) == 0) { raw.assign(a.begin() + 16, a.end()); return true; }
+    if (a.size() > (8u << 20)) { err = "file too large for a replay save"; return false; }
+    if (a.size() >= 16 && memcmp(a.data(), "REPL", 4) == 0) { raw.assign(a.begin() + 16, a.end()); return true; }
     if (!AesEcbDecrypt(a)) { err = "AES step 1 failed"; return false; }
     std::vector<uint8_t> z;
     if (!Inflate(a, z)) { err = "zlib step failed (not a replay save?)"; return false; }

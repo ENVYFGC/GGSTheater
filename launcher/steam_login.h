@@ -40,7 +40,7 @@ inline bool WebApiTicketHex(const fs::path& steamDll, uint64_t& steamId, std::st
 {
     SetEnvironmentVariableW(L"SteamAppId", L"1384160");
     SetEnvironmentVariableW(L"SteamGameId", L"1384160");
-    HMODULE m = LoadLibraryExW(steamDll.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+    HMODULE m = LoadLibraryExW(steamDll.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!m) { err = "cannot load the game's steam_api64.dll"; return false; }
     auto dispatchInit = reinterpret_cast<VoidFn>(GetProcAddress(m, "SteamAPI_ManualDispatch_Init"));
     auto init = reinterpret_cast<InitFn>(GetProcAddress(m, "SteamAPI_Init"));

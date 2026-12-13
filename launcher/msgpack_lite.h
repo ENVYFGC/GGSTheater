@@ -169,7 +169,7 @@ private:
     }
     bool ReadStr(Value& v, uint64_t n, Value::Type type)
     {
-        if (pos_ + n > n_) return false;
+        if (n > n_ - pos_) return false;
         v = Value();
         v.type = type;
         v.s.assign(reinterpret_cast<const char*>(p_ + pos_), static_cast<size_t>(n));
@@ -179,7 +179,8 @@ private:
     bool ReadArr(Value& v, uint64_t n, int depth, bool map)
     {
         const uint64_t count = map ? n * 2 : n;
-        if (count > n_) return false;
+        if (count > n_ - pos_ || count > n_ - total_) return false;
+        total_ += static_cast<size_t>(count);
         v = Value();
         v.type = map ? Value::Type::Map : Value::Type::Arr;
         v.a.resize(static_cast<size_t>(count));
@@ -191,6 +192,7 @@ private:
     const uint8_t* p_;
     size_t n_;
     size_t pos_ = 0;
+    size_t total_ = 0;
 };
 
 }

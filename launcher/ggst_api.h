@@ -109,7 +109,7 @@ inline bool Post(const std::wstring& path, const std::string& body, std::vector<
             WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, nullptr, &code, &sz, nullptr);
             uint8_t buf[8192];
             DWORD got = 0;
-            while (WinHttpReadData(r, buf, sizeof(buf), &got) && got) reply.insert(reply.end(), buf, buf + got);
+            while (WinHttpReadData(r, buf, sizeof(buf), &got) && got && reply.size() < (8u << 20)) reply.insert(reply.end(), buf, buf + got);
             ok = code == 200;
             if (!ok) err = "server answered HTTP " + std::to_string(code);
         } else {
@@ -146,8 +146,14 @@ inline bool Call(const Session& se, const char* endpoint, const mp::Value& body,
     uint8_t tag[16];
     memcpy(tag, reply.data() + reply.size() - 16, 16);
     if (!Gcm(false, reply.data(), reply.data() + 12, dec.size(), dec.data(), tag)) { err = "reply could not be decrypted"; return false; }
-    mp::Reader rd(dec.data(), dec.size());
-    if (!rd.Read(out) || !out.IsArr() || out.Size() < 2) { err = "reply could not be read"; return false; }
+    bool parsed = false;
+    try {
+        mp::Reader rd(dec.data(), dec.size());
+        parsed = rd.Read(out) && out.IsArr() && out.Size() >= 2;
+    } catch (...) {
+        parsed = false;
+    }
+    if (!parsed) { err = "reply could not be read"; return false; }
     const int64_t result = out[0][1].AsInt();
     if (result != 0) { err = "server refused the request (code " + std::to_string(result) + "); the session may have expired"; return false; }
     return true;
@@ -194,7 +200,7 @@ inline bool ListReplays(const Session& se, const Filter& f, std::vector<Replay>&
     const bool ranked = f.mode == 7;
     const Value search = Value::Arr({Value::Int(-1), Value::Int(0), Value::Int(ranked ? f.rankFrom : 0), Value::Int(ranked ? f.rankTo : 22),
                                      Value::Int(f.mode == 1 ? f.floorFrom : 0), Value::Int(f.mode == 1 ? f.floorTo : 99), Value::Arr(users), Value::Int(f.chara1),
-                                     Value::Int(f.chara1 >= 0 ? f.chara2 : -1), Value::Int(0), Value::Int(0), Value::Int(f.mode)});
+                                     Value::Int(f.chara1 >= 0 ? f.chara2 : -1), Value::Int(-1), Value::Int(-1), Value::Int(0), Value::Int(0), Value::Int(f.mode)});
     mp::Value out;
     if (!Call(se, "catalog/get_replay", Value::Arr({Value::Int(f.sort), Value::Int(f.page), Value::Int(f.count), search, Value::Int(6)}), out, err))
         return false;
@@ -206,18 +212,19 @@ inline bool ListReplays(const Session& se, const Filter& f, std::vector<Replay>&
         r.floor = static_cast<int>(e[2].AsInt());
         r.p1.chara = static_cast<int>(e[3].AsInt());
         r.p2.chara = static_cast<int>(e[4].AsInt());
-        for (int k = 0; k < 2; ++k) {
-            const Value& u = e[5 + k];
+        const size_t pb = e[5].IsArr() ? 5 : 7;
+        for (size_t k = 0; k < 2; ++k) {
+            const Value& u = e[pb + k];
             Side& s = k == 0 ? r.p1 : r.p2;
             s.id = u[0].AsStr();
             s.name = u[1].AsStr();
             s.rank = static_cast<int>(u[5].AsInt());
             s.score = u[6].AsInt();
         }
-        r.result = static_cast<int>(e[7].AsInt());
-        r.date = e[8].AsStr();
-        r.mode = static_cast<int>(e[9].AsInt());
-        r.plays = static_cast<int>(e[10].AsInt());
+        r.result = static_cast<int>(e[pb + 2].AsInt());
+        r.date = e[pb + 3].AsStr();
+        r.mode = static_cast<int>(e[pb + 4].AsInt());
+        r.plays = static_cast<int>(e[pb + 5].AsInt());
         rows.push_back(r);
     }
     return true;
@@ -227,10 +234,10 @@ inline const char* CharaName(int id)
 {
     static const char* const k[] = {"Sol", "Ky", "May", "Axl", "Chipp", "Potemkin", "Faust", "Millia", "Zato-1", "Ramlethal", "Leo", "Nagoriyuki",
                                     "Giovanna", "Anji", "I-No", "Goldlewis", "Jack-O'", "Happy Chaos", "Baiken", "Testament", "Bridget", "Sin",
-                                    "Bedman?", "Asuka", "Johnny", "Elphelt", "A.B.A", "Slayer", "Dizzy", "Venom", "Unika", "Lucy", "Jam", "Robo-Ky"};
+                                    "Bedman?", "Asuka", "Johnny", "Elphelt", "A.B.A", "Slayer", "Dizzy", "Venom", "Unika", "Lucy", "Jam", "Robo-Ky", "Ragna"};
     return id >= 0 && id < static_cast<int>(sizeof(k) / sizeof(k[0])) ? k[id] : "?";
 }
-constexpr int kCharaCount = 34;
+constexpr int kCharaCount = 35;
 
 inline std::string RankName(int r)
 {
@@ -245,7 +252,7 @@ inline std::string RankName(int r)
 inline const char* CharaCode(int id)
 {
     static const char* const k[] = {"SOL", "KYK", "MAY", "AXL", "CHP", "POT", "FAU", "MLL", "ZAT", "RAM", "LEO", "NAG", "GIO", "ANJ", "INO", "GLD", "JKO",
-                                    "COS", "BKN", "TST", "BGT", "SIN", "BED", "ASK", "JHN", "ELP", "ABA", "SLY", "DZY", "VEN", "UNI", "LUC", "USG", "ABS"};
+                                    "COS", "BKN", "TST", "BGT", "SIN", "BED", "ASK", "JHN", "ELP", "ABA", "SLY", "DZY", "VEN", "UNI", "LUC", "USG", "ABS", "KAO"};
     return id >= 0 && id < static_cast<int>(sizeof(k) / sizeof(k[0])) ? k[id] : "";
 }
 

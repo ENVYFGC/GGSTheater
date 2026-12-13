@@ -1,5 +1,6 @@
 #include <windows.h>
 #include <psapi.h>
+#include <sddl.h>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -39,16 +40,20 @@ ULONGLONG g_t0 = 0;
 
 void Status(const char* event, const std::string& detail = {})
 {
-    char line[1024];
-    const int n = sprintf_s(line, "%llu %s %s\n", GetTickCount64() - g_t0, event, detail.c_str());
-    if (n <= 0) return;
+    std::string line = std::to_string(GetTickCount64() - g_t0) + " " + event + " ";
+    for (size_t i = 0; i < detail.size() && i < 4000; ++i) {
+        const unsigned char c = static_cast<unsigned char>(detail[i]);
+        line += (c < 0x20 || c == 0x7F) ? ' ' : static_cast<char>(c);
+    }
+    line += "\n";
+    const size_t n = line.size();
     EnterCriticalSection(&g_logLock);
     for (int tries = 0; tries < 50; ++tries) {
         HANDLE h = CreateFileW(g_statusPath.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                                OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (h != INVALID_HANDLE_VALUE) {
             DWORD written = 0;
-            WriteFile(h, line, static_cast<DWORD>(n), &written, nullptr);
+            WriteFile(h, line.data(), static_cast<DWORD>(n), &written, nullptr);
             CloseHandle(h);
             break;
         }
@@ -201,6 +206,15 @@ struct Game {
     uintptr_t replayManager = 0;
     uintptr_t saveNoticeJump = 0;
     uint32_t logoShownOffset = 0;
+    uint32_t rcodeDoneOffset = 0;
+    int32_t emptySlotChara = -1;
+    uint32_t frameOffset = 0;
+    uint32_t actionOffset = 0;
+    uintptr_t saveGlobal = 0;
+    uint32_t busyOffset = 0;
+    uint32_t cpuFlagOffset = 0;
+    uint32_t hideGaugeOffset = 0;
+    uint32_t hideInputOffset = 0;
 
     uintptr_t GameCommon() const { return Read<uintptr_t>(gameCommonGlobal); }
     uint8_t Mode() const { const uintptr_t gc = GameCommon(); return gc ? Read<uint8_t>(gc + 0x2F0) : 0xFF; }
@@ -217,14 +231,14 @@ bool Resolve(Game& g)
     const Module m = MainModule();
     if (!m.base) { Status("error", "main module not found"); return false; }
     struct Item { const char* name; const char* pat; uintptr_t* out; int kind; };
-    uintptr_t a1 = 0, a2 = 0, a3 = 0, a4 = 0, a5 = 0, a6 = 0, a7 = 0, a8 = 0, a9 = 0, a10 = 0, a11 = 0, a12 = 0, a13 = 0, a14 = 0, a15 = 0, a16 = 0, a17 = 0, a18 = 0, a19 = 0, a20 = 0, a21 = 0, a22 = 0;
+    uintptr_t a1 = 0, a2 = 0, a3 = 0, a4 = 0, a5 = 0, a6 = 0, a7 = 0, a8 = 0, a9 = 0, a10 = 0, a11 = 0, a12 = 0, a13 = 0, a14 = 0, a15 = 0, a16 = 0, a17 = 0, a18 = 0, a19 = 0, a20 = 0, a21 = 0, a22 = 0, a23 = 0, a24 = 0, a25 = 0, a26 = 0;
     Item items[] = {
         {"AllocReplayLoadBuffer", "48 83 EC 28 48 83 3D ?? ?? ?? ?? 00 75 78 B9 F0 56 0D 00", &a1, 0},
         {"ReplaySetupStartPlaying", "40 56 48 83 EC 20 48 8B F1 E8 ?? ?? ?? ?? 84 C0 0F 84 ?? ?? ?? ?? 48 89 5C 24 30 48 89 7C 24 38", &a2, 0},
-        {"SetBattleCPU", "48 63 C2 48 8D 14 C1 48 8B 82 D0 04 00 00 44 88 40 2F", &a3, 0},
+        {"SetBattleCPU", "48 63 C2 48 8D 14 C1 48 8B 82 D0 04 00 00 44 88 40 ?? 48 8B 82 D0 04 00 00 44 88 40", &a3, 0},
         {"SceneRequestCtor", "48 89 5C 24 08 57 48 83 EC 20 48 8D 41 0C 33 FF", &a4, 0},
         {"SubmitSceneRequest", "40 53 48 83 EC 20 80 3D ?? ?? ?? ?? 00 48 8B D9 74 3D E8 ?? ?? ?? ?? 84 C0", &a5, 0},
-        {"GameCommonRef", "4C 8B 35 ?? ?? ?? ?? C7 85 54 01 00 00 00 00 00 00", &a6, 0},
+        {"GameCommonRef", "4C 8B 35 ?? ?? ?? ?? C7 85 ?? ?? 00 00 00 00 00 00 C7 85 ?? ?? 00 00 17 00 00 00 C7 85 ?? ?? 00 00 25 00 00 00", &a6, 0},
         {"ReplayLoadBufferRef", "48 83 3D ?? ?? ?? ?? 00 75 78 B9 F0 56 0D 00 48 89 7C 24 20", &a7, 0},
         {"GWorldRef", "0F 2E ?? 74 ?? 48 8B 1D ?? ?? ?? ?? 48 85 DB 74", &a8, 0},
         {"GetReplayManager", "48 8D 05 ?? ?? ?? ?? C3 CC CC CC CC CC CC CC CC 48 63 C1", &a9, 0},
@@ -232,22 +246,26 @@ bool Resolve(Game& g)
         {"SoftReset", "40 53 55 56 57 48 81 EC 18 01 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 84 24 00 01 00 00 41 0F B6 E9 41 0F B6 F0 8B FA 8B D9 E8", &a12, 0},
         {"ReplayStoreCaller", "48 8B D9 E8 ?? ?? ?? ?? 44 0F B6 83 98 00 00 00 48 8B C8 48 8B 93 90 00 00 00 E8", &a13, 0},
         {"RsDownload", "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 30 41 0F B6 F0", &a14, 0},
-        {"RsUpdate", "48 89 5C 24 18 48 89 74 24 20 57 48 83 EC 20 48 8B D9 E8 ?? ?? ?? ??", &a15, 0},
+        {"RsUpdate", "40 53 56 57 48 83 EC 20 48 8B D9 E8 ?? ?? ?? ?? 83 3B 00 48 8B F0 BF 0F 00 00 00", &a15, 0},
         {"RsData", "48 8B 81 D0 0B 00 00 C3 CC CC CC CC", &a16, 0},
         {"NetWaitStep", "C6 81 84 12 00 00 01 E8 ?? ?? ?? ?? 48 8B C8 48 8B D8 E8 ?? ?? ?? ?? 48 8B 5B 18 48 8B CB E8 ?? ?? ?? ?? 48 8B CB 8B F0 E8", &a17, 0},
         {"NetStartStep", "84 D2 74 3C 53 48 83 EC 20 48 8B D9 E8 ?? ?? ?? ?? 48 8B C8 BA 01 00 00 00 E8", &a18, 0},
-        {"RsDownloadList", "48 89 5C 24 18 55 56 57 41 54 41 55 41 56 41 57 48 8D AC 24 30 FF FF FF 48 81 EC D0 01 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 85 C0 00 00 00 4C 8B F2", &a19, 0},
+        {"RsDownloadList", "48 89 5C 24 18 55 56 57 41 54 41 55 41 56 41 57 48 8D AC 24 ?? FF FF FF 48 81 EC ?? ?? 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 85 ?? ?? 00 00 4C 8B F2", &a19, 0},
         {"ListCount", "48 83 EC 28 E8 ?? ?? ?? ?? 33 C9 4C 8B C0", &a20, 0},
-        {"ListItem", "40 53 48 83 EC 20 48 63 DA E8 ?? ?? ?? ?? 48 69 D3 78 01 00 00", &a21, 0},
-        {"SearchPlayer", "40 55 53 57 41 54 41 56 48 8D 6C 24 C9 48 81 EC B0 00 00 00 83 B9 CC F1 2F 00 00 4D 8B F0 4C 8B E2 48 8B D9 74 23 48 8D 91 C0 4F 2F 00", &a22, 0},
+        {"ListItem", "40 53 48 83 EC 20 48 63 DA E8 ?? ?? ?? ?? 48 8D 14 5B 48 05 ?? ?? ?? ?? 48 C1 E2 07", &a21, 0},
+        {"SearchPlayer", "40 55 53 57 41 54 41 56 48 8D 6C 24 C9 48 81 EC B0 00 00 00 83 B9 ?? ?? 2F 00 00 4D 8B F0 4C 8B E2 48 8B D9 74 23 48 8D 91 C0 4F 2F 00", &a22, 0},
         {"LogoShownFlag", "48 8B 05 ?? ?? ?? ?? C6 80 ?? ?? ?? ?? 01 C7 83 ?? ?? 00 00 05 00 00 00 C6 83", &a11, 0},
+        {"EngineFrameInc", "5D C3 CC CC CC CC CC CC CC CC CC CC CC CC FF 81 ?? ?? 00 00 C3", &a24, 0},
+        {"PlayerActionCmp", "48 83 F9 10 7C 93 E9 ?? ?? 00 00 83 BB ?? ?? 00 00 27 0F 85", &a25, 0},
+        {"ReplayDisplayFlags", "48 8B 05 ?? ?? ?? ?? 83 B8 ?? ?? ?? ?? 00 0F 94 C0 88 41 02 48 8B 05 ?? ?? ?? ?? 83 B8 ?? ?? ?? ?? 00 0F 94 C0 88 41 03 48 8B 05 ?? ?? ?? ?? 83 B8 ?? ?? ?? ?? 00 66 C7 41 05 00 00 0F 94 C0 88 41 04", &a26, 1},
+        {"RCodeDoneFlag", "B8 1D 00 00 00 75 05 B8 14 00 00 00 89 46 10 48 8B 05 ?? ?? ?? ?? C6 80 ?? ?? ?? ?? 01 C6 86 98 00 00 00 01", &a23, 1},
     };
     bool ok = true;
     for (auto& it : items) {
         int hits = 0;
         *it.out = FindUnique(m, it.pat, &hits);
         Status("sig", std::string(it.name) + " hits=" + std::to_string(hits) + " at=" + Hex(*it.out ? *it.out - m.base : 0));
-        if (!*it.out) ok = false;
+        if (!*it.out && it.kind == 0) ok = false;
     }
     if (!ok) { Status("error", "a game function was not found; the game build may have changed"); return false; }
     g.allocReplayLoadBuffer = reinterpret_cast<Game::Fn0>(a1);
@@ -264,7 +282,7 @@ bool Resolve(Game& g)
     g.getReplayStore = reinterpret_cast<Game::FnGetPtr>(RipTarget(a13 + 3, 1, 5));
     g.rsDownload = reinterpret_cast<Game::FnRsDownload>(a14);
     g.rsUpdate = reinterpret_cast<Game::FnRsUpdate>(a15);
-    g.getServerApi = reinterpret_cast<Game::FnGetPtr>(RipTarget(a15 + 0x12, 1, 5));
+    g.getServerApi = reinterpret_cast<Game::FnGetPtr>(RipTarget(a15 + 0xB, 1, 5));
     g.rsData = reinterpret_cast<Game::FnRsData>(a16);
     g.netMenuMgr = reinterpret_cast<Game::FnGetPtr>(RipTarget(a17 + 7, 1, 5));
     g.netUpdate = reinterpret_cast<Game::FnPtrArg>(RipTarget(a17 + 0x12, 1, 5));
@@ -276,7 +294,29 @@ bool Resolve(Game& g)
     g.listItem = reinterpret_cast<Game::FnListItem>(a21);
     g.searchPlayer = reinterpret_cast<Game::FnSearchPlayer>(a22);
     g.logoShownOffset = *reinterpret_cast<const uint32_t*>(a11 + 9);
-    Status("resolved", "gc=" + Hex(g.gameCommonGlobal - m.base) + " loadbuf=" + Hex(g.replayLoadBufferGlobal - m.base) + " gworld=" + Hex(g.gworldGlobal - m.base));
+    if (a23 && RipTarget(a23 + 15, 3, 7) == g.gameCommonGlobal) g.rcodeDoneOffset = *reinterpret_cast<const uint32_t*>(a23 + 0x18);
+    g.frameOffset = *reinterpret_cast<const uint32_t*>(a24 + 0x10);
+    g.actionOffset = *reinterpret_cast<const uint32_t*>(a25 + 0xD);
+    if (a26 && RipTarget(a26, 3, 7) == RipTarget(a26 + 20, 3, 7) && RipTarget(a26, 3, 7) == RipTarget(a26 + 40, 3, 7)) {
+        g.saveGlobal = RipTarget(a26, 3, 7);
+        g.hideGaugeOffset = *reinterpret_cast<const uint32_t*>(a26 + 9);
+        g.hideInputOffset = *reinterpret_cast<const uint32_t*>(a26 + 49);
+    }
+    g.busyOffset = *reinterpret_cast<const uint32_t*>(a22 + 22);
+    g.cpuFlagOffset = reinterpret_cast<const uint8_t*>(a3)[17];
+    for (uintptr_t p = a6; p < a6 + 0x200 && Readable(p, 15); ++p) {
+        const uint8_t* b = reinterpret_cast<const uint8_t*>(p);
+        if (b[0] == 0x3C && b[1] == 0x3F && b[2] == 0x75 && b[4] == 0x45 && b[5] == 0x33 && b[6] == 0xC0 && b[7] == 0xBA && b[9] == 0 && b[10] == 0 && b[11] == 0 &&
+            b[12] == 0x45 && b[13] == 0x33 && b[14] == 0xC9) {
+            g.emptySlotChara = b[8];
+            break;
+        }
+    }
+    if (!g.saveGlobal) Status("sig", "replay display settings not resolved; HUD and input display are left as they are");
+    if (!g.rcodeDoneOffset) Status("sig", "R-Code flag not resolved; the game's own R-Code sync runs at launch");
+    if (g.emptySlotChara < 0) { Status("error", "empty team slot id not found; the game build may have changed"); return false; }
+    Status("resolved", "gc=" + Hex(g.gameCommonGlobal - m.base) + " loadbuf=" + Hex(g.replayLoadBufferGlobal - m.base) + " gworld=" + Hex(g.gworldGlobal - m.base) +
+                           " emptyslot=" + Hex(static_cast<uint32_t>(g.emptySlotChara)) + " frame=" + Hex(g.frameOffset) + " action=" + Hex(g.actionOffset));
     return true;
 }
 
@@ -473,7 +513,7 @@ bool StartReplay(Game& g)
                 *reinterpret_cast<int32_t*>(slot + 4) = static_cast<int8_t>(pi[1]);
                 *reinterpret_cast<int32_t*>(slot + 0xC) = pi[4];
             } else {
-                *reinterpret_cast<int32_t*>(slot + 0) = 0x26;
+                *reinterpret_cast<int32_t*>(slot + 0) = g.emptySlotChara;
                 *reinterpret_cast<int32_t*>(slot + 4) = 0;
                 *reinterpret_cast<int32_t*>(slot + 0xC) = 0;
             }
@@ -488,6 +528,14 @@ bool StartReplay(Game& g)
     if (old != 0x17) *reinterpret_cast<uint8_t*>(gc + 0x2F2) = old;
     *mode = 0x17;
     for (int side = 0; side < 2; ++side) g.setBattleCPU(reinterpret_cast<void*>(gc), side, 0);
+    const uintptr_t save = g.saveGlobal ? Read<uintptr_t>(g.saveGlobal) : 0;
+    if (save && Readable(save + g.hideGaugeOffset, 4) && Readable(save + g.hideInputOffset, 4)) {
+        *reinterpret_cast<volatile int32_t*>(save + g.hideGaugeOffset) = 0;
+        *reinterpret_cast<volatile int32_t*>(save + g.hideInputOffset) = 1;
+        Status("display", "gauge display on, input display off");
+    } else {
+        Status("display", "replay display settings not readable; left as they are");
+    }
     g.replaySetupStartPlaying(d);
     for (int tries = 0; tries < 200; ++tries) {
         if (g.submitSceneRequest(req) & 0xFF) {
@@ -531,6 +579,9 @@ void Monitor(Game& g)
 {
     uintptr_t lastEngine = 0;
     int32_t lastFrame = -1;
+    int64_t frameBase = 0;
+    int32_t lastPositive = 0;
+    uintptr_t positiveEngine = 0;
     bool fight = false;
     ULONGLONG nextProbe = 0;
     const uintptr_t w0 = Read<uintptr_t>(g.gworldGlobal);
@@ -553,7 +604,7 @@ void Monitor(Game& g)
             const uintptr_t gc = g.GameCommon();
             for (int sd = 0; sd < 2; ++sd) {
                 const uintptr_t pinfo = gc ? Read<uintptr_t>(gc + 0x4D0 + sd * 8) : 0;
-                if (pinfo && Read<uint8_t>(pinfo + 0x2F) != 0) {
+                if (pinfo && Read<uint8_t>(pinfo + g.cpuFlagOffset) != 0) {
                     g.setBattleCPU(reinterpret_cast<void*>(gc), sd, 0);
                     if (!cpuFixLogged) { Status("cpu", "player flags cleared again, side " + std::to_string(sd)); cpuFixLogged = true; }
                 }
@@ -573,7 +624,19 @@ void Monitor(Game& g)
             }
         }
         const uintptr_t e = g.Engine();
-        const int32_t frame = e ? Read<int32_t>(e + 0x3E7C) : -1;
+        const int32_t frame = e ? Read<int32_t>(e + g.frameOffset) : -1;
+        if (fight && frame > 0) {
+            if (e != positiveEngine) {
+                positiveEngine = e;
+                lastPositive = 0;
+            }
+            if (frame < lastPositive) {
+                frameBase += lastPositive;
+                Status("round", "frame counter restarted after " + std::to_string(lastPositive) + ", played " + std::to_string(frameBase));
+            }
+            lastPositive = frame;
+        }
+        const int64_t played = frameBase + (frame > 0 ? frame : 0);
         if (e != lastEngine) {
             Status("engine", Hex(e));
             lastEngine = e;
@@ -586,16 +649,16 @@ void Monitor(Game& g)
         }
         if (fight && e) {
             const uintptr_t p1 = Read<uintptr_t>(e + 0x8), p2 = Read<uintptr_t>(e + 0x198 + 0x8);
-            const int32_t a1 = p1 ? Read<int32_t>(p1 + 0xC50C) : -1, a2 = p2 ? Read<int32_t>(p2 + 0xC50C) : -1;
+            const int32_t a1 = p1 ? Read<int32_t>(p1 + g.actionOffset) : -1, a2 = p2 ? Read<int32_t>(p2 + g.actionOffset) : -1;
             if (a1 == 0x6F || a2 == 0x6F || a1 == 0x69 || a2 == 0x69) sawIntro = true;
             if (!duelMarked && sawIntro && a1 == 0 && a2 == 0) {
                 duelMarked = true;
                 HoldForRecorder(frame);
             }
         }
-        if (fight && duelMarked && !endMarked && g_totalFrames > 0 && frame >= g_totalFrames) {
+        if (fight && duelMarked && !endMarked && g_totalFrames > 0 && played >= g_totalFrames) {
             endMarked = true;
-            Status("end", "frame=" + std::to_string(frame) + " of " + std::to_string(g_totalFrames) + " engine=" + Hex(e));
+            Status("end", "frame=" + std::to_string(played) + " of " + std::to_string(g_totalFrames) + " engine=" + Hex(e));
         }
         lastFrame = frame;
         {
@@ -603,8 +666,8 @@ void Monitor(Game& g)
             if (fight && GetTickCount64() >= nextFrameLog) {
                 nextFrameLog = GetTickCount64() + 5000;
                 const uintptr_t p1 = e ? Read<uintptr_t>(e + 0x8) : 0, p2 = e ? Read<uintptr_t>(e + 0x198 + 0x8) : 0;
-                Status("frame", std::to_string(frame) + " of " + std::to_string(g_totalFrames) + " act " +
-                                    std::to_string(p1 ? Read<int32_t>(p1 + 0xC50C) : -1) + "/" + std::to_string(p2 ? Read<int32_t>(p2 + 0xC50C) : -1) +
+                Status("frame", std::to_string(played) + " of " + std::to_string(g_totalFrames) + " round frame " + std::to_string(frame) + " act " +
+                                    std::to_string(p1 ? Read<int32_t>(p1 + g.actionOffset) : -1) + "/" + std::to_string(p2 ? Read<int32_t>(p2 + g.actionOffset) : -1) +
                                     " mode " + std::to_string(g.Mode()) + " client " + [] { RECT r{}; const HWND h = GameWindow(); if (h) GetClientRect(h, &r); return std::to_string(r.right) + "x" + std::to_string(r.bottom); }());
             }
         }
@@ -700,14 +763,14 @@ bool WaitForTitle(Game& g, ULONGLONG timeoutMs, bool boot = false)
         {
             static int32_t lastReq = -2;
             const uintptr_t api = g.getServerApi();
-            const int32_t req = api ? Read<int32_t>(api + 0x2FF1CC) : -1;
+            const int32_t req = api ? Read<int32_t>(api + g.busyOffset) : -1;
             if (req != lastReq) { Status("request", std::to_string(lastReq) + " -> " + std::to_string(req) + " (mode " + std::to_string(m) + ")"); lastReq = req; }
         }
         if (m == 31) {
             const uintptr_t gcx = g.GameCommon();
-            if (gcx && Read<uint8_t>(gcx + 0x6A6) == 0) {
-                *reinterpret_cast<volatile uint8_t*>(gcx + 0x6A6) = 1;
-                Status("boot", "R-Code sync marked done (gc+0x6A6)");
+            if (gcx && g.rcodeDoneOffset && Read<uint8_t>(gcx + g.rcodeDoneOffset) == 0) {
+                *reinterpret_cast<volatile uint8_t*>(gcx + g.rcodeDoneOffset) = 1;
+                Status("boot", "R-Code sync marked done (gc+" + Hex(g.rcodeDoneOffset) + ")");
             }
         }
         if (m == 31) {
@@ -779,8 +842,23 @@ bool PassTitle(Game& g)
     return ok;
 }
 
+std::wstring BinPath(const wchar_t* name);
+
+bool UnderWorkDir(const std::wstring& path)
+{
+    if (path.empty()) return true;
+    wchar_t full[MAX_PATH], root[MAX_PATH];
+    const std::wstring work = BinPath(L"work\\");
+    const DWORD a = GetFullPathNameW(path.c_str(), MAX_PATH, full, nullptr);
+    const DWORD b = GetFullPathNameW(work.c_str(), MAX_PATH, root, nullptr);
+    if (!a || a >= MAX_PATH || !b || b >= MAX_PATH) return false;
+    const size_t rl = wcslen(root);
+    return wcslen(full) > rl && _wcsnicmp(full, root, rl) == 0;
+}
+
 bool LoadJobFile(const std::wstring& path)
 {
+    if (!UnderWorkDir(path)) return false;
     std::wifstream f(path);
     if (!f) return false;
     std::wstring replay, status, info, line;
@@ -821,6 +899,7 @@ bool LoadJobFile(const std::wstring& path)
         else if (k == L"cvar" && v.find(L'=') != std::wstring::npos) cvars.push_back({v.substr(0, v.find(L'=')), v.substr(v.find(L'=') + 1)});
     }
     if (replay.empty() || status.empty()) return false;
+    if (!UnderWorkDir(replay) || !UnderWorkDir(status) || !UnderWorkDir(info)) return false;
     g_launchSettings = cvars;
     EnterCriticalSection(&g_logLock);
     g_replayPath = replay;
@@ -841,17 +920,72 @@ bool LoadJobFile(const std::wstring& path)
     return true;
 }
 
+std::wstring CurrentUserSid()
+{
+    std::wstring out;
+    HANDLE tok = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) return out;
+    DWORD need = 0;
+    GetTokenInformation(tok, TokenUser, nullptr, 0, &need);
+    std::vector<uint8_t> buf(need);
+    LPWSTR str = nullptr;
+    if (need && GetTokenInformation(tok, TokenUser, buf.data(), need, &need) &&
+        ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(buf.data())->User.Sid, &str)) {
+        out = str;
+        LocalFree(str);
+    }
+    CloseHandle(tok);
+    return out;
+}
+
+bool FileId(const wchar_t* path, BY_HANDLE_FILE_INFORMATION& info)
+{
+    HANDLE f = CreateFileW(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    const bool ok = GetFileInformationByHandle(f, &info) != 0;
+    CloseHandle(f);
+    return ok;
+}
+
+bool ClientIsLauncher(HANDLE pipe)
+{
+    ULONG pid = 0;
+    if (!GetNamedPipeClientProcessId(pipe, &pid) || !pid) return false;
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!h) return false;
+    wchar_t path[MAX_PATH];
+    DWORD n = MAX_PATH;
+    const bool ok = QueryFullProcessImageNameW(h, 0, path, &n) != 0;
+    CloseHandle(h);
+    if (!ok) return false;
+    BY_HANDLE_FILE_INFORMATION a{}, b{};
+    if (!FileId(path, a) || !FileId(BinPath(L"GGSTheater.exe").c_str(), b)) return false;
+    return a.dwVolumeSerialNumber == b.dwVolumeSerialNumber && a.nFileIndexHigh == b.nFileIndexHigh && a.nFileIndexLow == b.nFileIndexLow;
+}
+
 DWORD WINAPI PipeServer(LPVOID)
 {
+    const std::wstring sid = CurrentUserSid();
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    if (sid.empty() || !ConvertStringSecurityDescriptorToSecurityDescriptorW((L"D:P(A;;GA;;;" + sid + L")").c_str(), SDDL_REVISION_1, &sd, nullptr)) {
+        Status("pipe", "security setup failed " + std::to_string(GetLastError()) + "; replays can't be sent to this game");
+        return 0;
+    }
+    SECURITY_ATTRIBUTES sa{sizeof(sa), sd, FALSE};
+    HANDLE p = CreateNamedPipeW(L"\\\\.\\pipe\\GGSTheater", PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 0, 8192, 0, &sa);
+    LocalFree(sd);
+    if (p == INVALID_HANDLE_VALUE) { Status("pipe", "create failed " + std::to_string(GetLastError()) + "; replays can't be sent to this game"); return 0; }
     for (;;) {
-        HANDLE p = CreateNamedPipeW(L"\\\\.\\pipe\\GGSTheater", PIPE_ACCESS_INBOUND, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT, 1, 0, 8192, 0, nullptr);
-        if (p == INVALID_HANDLE_VALUE) { Status("error", "pipe create failed " + std::to_string(GetLastError())); return 0; }
-        if (ConnectNamedPipe(p, nullptr) || GetLastError() == ERROR_PIPE_CONNECTED) {
+        const BOOL connected = ConnectNamedPipe(p, nullptr);
+        const DWORD connectErr = connected ? 0 : GetLastError();
+        if (!connected && connectErr != ERROR_PIPE_CONNECTED && connectErr != ERROR_NO_DATA) Sleep(100);
+        if ((connected || connectErr == ERROR_PIPE_CONNECTED) && ClientIsLauncher(p)) {
             std::wstring msg;
             wchar_t buf[2048];
             DWORD got = 0;
-            while (ReadFile(p, buf, sizeof(buf), &got, nullptr) && got) msg.append(buf, got / sizeof(wchar_t));
-            if (!msg.empty()) {
+            while (msg.size() < 4096 && ReadFile(p, buf, sizeof(buf), &got, nullptr) && got) msg.append(buf, got / sizeof(wchar_t));
+            if (!msg.empty() && msg.size() < 4096) {
                 EnterCriticalSection(&g_jobLock);
                 g_pendingJob = msg;
                 LeaveCriticalSection(&g_jobLock);
@@ -859,7 +993,6 @@ DWORD WINAPI PipeServer(LPVOID)
             }
         }
         DisconnectNamedPipe(p);
-        CloseHandle(p);
     }
 }
 
@@ -1008,7 +1141,7 @@ bool DownloadList(Game& g)
 {
     const uintptr_t mgr = g.getReplayStore();
     if (!mgr) { Status("error", "replay storage manager not found"); return false; }
-    alignas(16) uint8_t req[0x68] = {};
+    alignas(16) uint8_t req[0x70] = {};
     auto put = [&](size_t off, int32_t v) { *reinterpret_cast<int32_t*>(req + off) = v; };
     const ListFilter& f = g_listFilter;
     put(0x00, -1);
@@ -1017,26 +1150,28 @@ bool DownloadList(Game& g)
     put(0x10, f.count);
     put(0x14, f.chara1);
     put(0x18, f.chara1 >= 0 ? f.chara2 : -1);
-    put(0x24, f.mode);
-    put(0x28, f.mode == 7 ? f.rankFrom : 0);
-    put(0x2C, f.mode == 7 ? f.rankTo : 22);
-    put(0x30, 0);
-    put(0x34, 99);
-    put(0x40, -1);
-    put(0x60, 6);
+    put(0x1C, -1);
+    put(0x20, -1);
+    put(0x2C, f.mode);
+    put(0x30, f.mode == 7 ? f.rankFrom : 0);
+    put(0x34, f.mode == 7 ? f.rankTo : 22);
+    put(0x38, 0);
+    put(0x3C, 99);
+    put(0x48, -1);
+    put(0x68, 6);
     std::vector<std::string> users;
     if (!f.userId.empty()) {
         users.push_back(f.userId);
-        *reinterpret_cast<std::string**>(req + 0x48) = users.data();
-        *reinterpret_cast<std::string**>(req + 0x50) = users.data() + users.size();
-        *reinterpret_cast<std::string**>(req + 0x58) = users.data() + users.capacity();
+        *reinterpret_cast<std::string**>(req + 0x50) = users.data();
+        *reinterpret_cast<std::string**>(req + 0x58) = users.data() + users.size();
+        *reinterpret_cast<std::string**>(req + 0x60) = users.data() + users.capacity();
     }
     Status("online", "list filter: user=" + (f.userId.empty() ? std::string("any") : f.userId) + " sort=" + std::to_string(f.sort) + " page=" + std::to_string(f.page) + " count=" + std::to_string(f.count) +
                          " chara1=" + std::to_string(f.chara1) + " chara2=" + std::to_string(f.chara2) + " mode=" + std::to_string(f.mode) +
                          " ranks=" + std::to_string(f.rankFrom) + "-" + std::to_string(f.rankTo));
     const uintptr_t apiBusy = g.getServerApi();
-    for (int i = 0; i < 200 && apiBusy && Read<int32_t>(apiBusy + 0x2FF1CC) != 0; ++i) Sleep(50);
-    Status("online", "requesting the replay list (server busy flag " + std::to_string(apiBusy ? Read<int32_t>(apiBusy + 0x2FF1CC) : -1) + ")");
+    for (int i = 0; i < 200 && apiBusy && Read<int32_t>(apiBusy + g.busyOffset) != 0; ++i) Sleep(50);
+    Status("online", "requesting the replay list (server busy flag " + std::to_string(apiBusy ? Read<int32_t>(apiBusy + g.busyOffset) : -1) + ")");
     g.rsList(mgr, req);
     const ULONGLONG deadline = GetTickCount64() + 60000;
     int32_t state = Read<int32_t>(mgr);
@@ -1048,30 +1183,32 @@ bool DownloadList(Game& g)
     }
     if (state != 0) { Status("error", "replay list failed, state=" + std::to_string(state)); return false; }
     auto gameString = [](const uint8_t* str) -> std::string {
+        if (!Readable(reinterpret_cast<uintptr_t>(str), 0x20)) return {};
         const size_t size = *reinterpret_cast<const size_t*>(str + 0x10);
         const size_t cap = *reinterpret_cast<const size_t*>(str + 0x18);
         if (size > 512) return {};
         const char* text = cap >= 16 ? *reinterpret_cast<const char* const*>(str) : reinterpret_cast<const char*>(str);
-        return text ? std::string(text, size) : std::string();
+        if (!text || (size && !Readable(reinterpret_cast<uintptr_t>(text), size))) return {};
+        return std::string(text, size);
     };
     const int count = g.listCount(mgr);
     std::ostringstream out;
     int shown = 0;
     for (int i = 0; i < count && i < 50; ++i) {
         const uint8_t* it = g.listItem(mgr, i);
-        if (!it || !it[0x170]) continue;
+        if (!it || !it[0x178]) continue;
         const uint64_t id = *reinterpret_cast<const uint64_t*>(it);
         std::ostringstream line;
         line << id << "\tver=" << *reinterpret_cast<const int32_t*>(it + 8) << "\tfloor=" << *reinterpret_cast<const int32_t*>(it + 0xC)
              << "\tp1chara=" << *reinterpret_cast<const int32_t*>(it + 0x10) << "\tp2chara=" << *reinterpret_cast<const int32_t*>(it + 0x14)
-             << "\tp1=" << gameString(it + 0x18 + 0x20) << "\tp2=" << gameString(it + 0xA8 + 0x20)
-             << "\tp1id=" << gameString(it + 0x18) << "\tp2id=" << gameString(it + 0xA8)
-             << "\tresult=" << *reinterpret_cast<const int32_t*>(it + 0x138) << "\tmode=" << *reinterpret_cast<const int32_t*>(it + 0x160)
-             << "\tp1rank=" << *reinterpret_cast<const int32_t*>(it + 0x18 + 0x84) << " (" << RankName(*reinterpret_cast<const int32_t*>(it + 0x18 + 0x84)) << ")"
-             << "\tp2rank=" << *reinterpret_cast<const int32_t*>(it + 0xA8 + 0x84) << " (" << RankName(*reinterpret_cast<const int32_t*>(it + 0xA8 + 0x84)) << ")"
-             << "\tp1score=" << RankScore(*reinterpret_cast<const int32_t*>(it + 0x18 + 0x88))
-             << "\tp2score=" << RankScore(*reinterpret_cast<const int32_t*>(it + 0xA8 + 0x88))
-             << "\tdate=" << gameString(it + 0x140);
+             << "\tp1=" << gameString(it + 0x20 + 0x20) << "\tp2=" << gameString(it + 0xB0 + 0x20)
+             << "\tp1id=" << gameString(it + 0x20) << "\tp2id=" << gameString(it + 0xB0)
+             << "\tresult=" << *reinterpret_cast<const int32_t*>(it + 0x140) << "\tmode=" << *reinterpret_cast<const int32_t*>(it + 0x168)
+             << "\tp1rank=" << *reinterpret_cast<const int32_t*>(it + 0x20 + 0x84) << " (" << RankName(*reinterpret_cast<const int32_t*>(it + 0x20 + 0x84)) << ")"
+             << "\tp2rank=" << *reinterpret_cast<const int32_t*>(it + 0xB0 + 0x84) << " (" << RankName(*reinterpret_cast<const int32_t*>(it + 0xB0 + 0x84)) << ")"
+             << "\tp1score=" << RankScore(*reinterpret_cast<const int32_t*>(it + 0x20 + 0x88))
+             << "\tp2score=" << RankScore(*reinterpret_cast<const int32_t*>(it + 0xB0 + 0x88))
+             << "\tdate=" << gameString(it + 0x148);
         out << line.str() << "\n";
         if (shown < 3) Status("item", line.str());
         ++shown;
@@ -1100,7 +1237,7 @@ bool SearchPlayers(Game& g, const std::string& name, std::string& onlyId)
     onlyId.clear();
     const uintptr_t api = g.getServerApi();
     if (!api) { Status("error", "server API not found"); return false; }
-    for (int i = 0; i < 200 && Read<int32_t>(api + 0x2FF1CC) != 0; ++i) Sleep(50);
+    for (int i = 0; i < 200 && Read<int32_t>(api + g.busyOffset) != 0; ++i) Sleep(50);
     alignas(16) uint8_t param[0x40] = {};
     std::string& nameField = *new (param + 0x10) std::string(name);
     *reinterpret_cast<int32_t*>(param + 0x30) = -1;
@@ -1112,7 +1249,7 @@ bool SearchPlayers(Game& g, const std::string& name, std::string& onlyId)
     if (!sent) { Status("error", "the game refused the player search"); return false; }
     const ULONGLONG deadline = GetTickCount64() + 30000;
     Sleep(100);
-    while (Read<int32_t>(api + 0x2FF1CC) != 0 && GetTickCount64() < deadline) Sleep(50);
+    while (Read<int32_t>(api + g.busyOffset) != 0 && GetTickCount64() < deadline) Sleep(50);
     const uintptr_t resp = api + 0x2F4FC0;
     std::ostringstream o;
     for (size_t off = 0; off < 0x200; off += 8) {

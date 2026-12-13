@@ -48,10 +48,13 @@ GGSTheater.exe --steam-login             refresh the online session
   - skips the logos, the save notice wait and the title screen (sends Enter to the game window while the title is up),
   - skips the R-Code sync at launch (changes after a match still upload as usual),
   - shortens the VS screen, starts the replay and pauses the game for a moment at Duel 1 while OBS starts,
+  - turns the replay HUD (Gauge Display) on and the Input Display off before each replay; turn the Input Display back on
+    with the game's replay controls,
   - moves or minimizes the game window for the window modes,
   - sets Unreal console variables for the Launch settings (resolution, quality levels, VSync, motion blur, AO); with
     Launch settings on, the game is also started with that resolution.
-  The app does not write your save or the game's config files.
+  The app does not write your save or the game's config files. The HUD and Input Display change is made to the game's
+  replay settings in memory; the game may save it along with your other settings.
 - OBS: the app uses its own profile and scene collection, both named "GGST Replays", and creates them if missing
   (new profile: 1920x1080 at 60 fps, `Videos\GGST Replays`; desktop and mic audio muted in the new collection). It switches
   to them while recording and back afterwards. If OBS is streaming or recording, it is left alone. If the OBS WebSocket

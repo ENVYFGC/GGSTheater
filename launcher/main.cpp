@@ -102,21 +102,67 @@ bool Inject(HANDLE proc, const fs::path& dll)
 
 constexpr wchar_t kPipeName[] = L"\\\\.\\pipe\\GGSTheater";
 
-bool SendToRunningGame(const fs::path& jobPath)
+bool ServerIsGame(ULONG pid)
+{
+    if (!pid) return false;
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!h) return false;
+    wchar_t path[MAX_PATH];
+    DWORD n = MAX_PATH;
+    const bool ok = QueryFullProcessImageNameW(h, 0, path, &n) != 0;
+    CloseHandle(h);
+    return ok && _wcsicmp(fs::path(path).filename().c_str(), L"GGST-Win64-Shipping.exe") == 0;
+}
+
+bool SameFile(const wchar_t* a, const wchar_t* b)
+{
+    BY_HANDLE_FILE_INFORMATION ia{}, ib{};
+    auto id = [](const wchar_t* path, BY_HANDLE_FILE_INFORMATION& info) {
+        HANDLE f = CreateFileW(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (f == INVALID_HANDLE_VALUE) return false;
+        const bool ok = GetFileInformationByHandle(f, &info) != 0;
+        CloseHandle(f);
+        return ok;
+    };
+    return id(a, ia) && id(b, ib) && ia.dwVolumeSerialNumber == ib.dwVolumeSerialNumber && ia.nFileIndexHigh == ib.nFileIndexHigh &&
+           ia.nFileIndexLow == ib.nFileIndexLow;
+}
+
+bool GameHasOurDll(ULONG pid, const fs::path& dll)
+{
+    HANDLE snap = INVALID_HANDLE_VALUE;
+    for (int i = 0; i < 20 && snap == INVALID_HANDLE_VALUE; ++i) {
+        snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, pid);
+        if (snap == INVALID_HANDLE_VALUE && GetLastError() != ERROR_BAD_LENGTH) break;
+        if (snap == INVALID_HANDLE_VALUE) Sleep(50);
+    }
+    if (snap == INVALID_HANDLE_VALUE) return false;
+    bool found = false;
+    MODULEENTRY32W me{sizeof(me)};
+    for (BOOL more = Module32FirstW(snap, &me); more && !found; more = Module32NextW(snap, &me))
+        if (_wcsicmp(me.szModule, L"GGSTheater.dll") == 0) found = SameFile(me.szExePath, dll.c_str());
+    CloseHandle(snap);
+    return found;
+}
+
+int SendToRunningGame(const fs::path& jobPath, const fs::path& dll)
 {
     for (int tries = 0; tries < 5; ++tries) {
-        HANDLE h = CreateFileW(kPipeName, GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        HANDLE h = CreateFileW(kPipeName, GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
         if (h != INVALID_HANDLE_VALUE) {
+            ULONG pid = 0;
+            if (!GetNamedPipeServerProcessId(h, &pid) || !ServerIsGame(pid)) { CloseHandle(h); return -1; }
+            if (!GameHasOurDll(pid, dll)) { CloseHandle(h); return 0; }
             const std::wstring msg = jobPath.wstring();
             DWORD written = 0;
             const bool ok = WriteFile(h, msg.data(), static_cast<DWORD>(msg.size() * sizeof(wchar_t)), &written, nullptr) != 0;
             CloseHandle(h);
-            return ok;
+            return ok ? 1 : -1;
         }
-        if (GetLastError() != ERROR_PIPE_BUSY) return false;
+        if (GetLastError() != ERROR_PIPE_BUSY) return -1;
         WaitNamedPipeW(kPipeName, 2000);
     }
-    return false;
+    return -1;
 }
 
 fs::path LaunchSettingsPath()
@@ -178,9 +224,10 @@ int TailStatus(const fs::path& statusPath, HANDLE game)
             fflush(stdout);
             shown = all.size();
         }
-        if (all.find(" error ") != std::string::npos) return 7;
-        if (all.find(" end ") != std::string::npos) { printf("Replay finished.\n"); return 0; }
-        if (all.find(" list count=") != std::string::npos) return 0;
+        if (rec::HasStatusEvent(all, "error")) return 7;
+        if (rec::HasStatusEvent(all, "end")) { printf("Replay finished.\n"); return 0; }
+        if (rec::HasStatusEvent(all, "left")) { printf("The game left the replay.\n"); return 0; }
+        if (rec::HasStatusEvent(all, "list", "count=")) return 0;
         if (game && WaitForSingleObject(game, 0) == WAIT_OBJECT_0) { printf("GGST closed.\n"); return 8; }
         if (GetTickCount64() > deadline) { printf("Gave up after 30 minutes.\n"); return 9; }
         Sleep(500);
@@ -223,6 +270,7 @@ int RunGui();
 
 int wmain(int argc, wchar_t** argv)
 {
+    SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (argc < 2) {
         FreeConsole();
         return RunGui();
@@ -237,7 +285,7 @@ int wmain(int argc, wchar_t** argv)
         const api::Session old = api::LoadSession((selfDir / L"session.json").wstring());
         api::Session se;
         std::string err;
-        if (!steamlogin::Login(steamDll, old.version.empty() ? std::string("0.4.9") : old.version, se, err)) {
+        if (!steamlogin::Login(steamDll, old.version.empty() ? std::string("0.5.0") : old.version, se, err)) {
             printf("Steam login failed: %s\n", err.c_str());
             return 5;
         }
@@ -320,7 +368,7 @@ int wmain(int argc, wchar_t** argv)
         static const wchar_t* const kChara[] = {L"Sol", L"Ky", L"May", L"Axl", L"Chipp", L"Potemkin", L"Faust", L"Millia", L"Zato-1", L"Ramlethal",
                                                 L"Leo", L"Nagoriyuki", L"Giovanna", L"Anji", L"I-No", L"Goldlewis", L"Jack-O'", L"Happy Chaos",
                                                 L"Baiken", L"Testament", L"Bridget", L"Sin", L"Bedman", L"Asuka", L"Johnny", L"Elphelt", L"A.B.A",
-                                                L"Slayer", L"Dizzy", L"Venom", L"Unika", L"Lucy", L"Jam", L"Robo-Ky"};
+                                                L"Slayer", L"Dizzy", L"Venom", L"Unika", L"Lucy", L"Jam", L"Robo-Ky", L"Ragna"};
         std::vector<uint8_t> raw, info;
         ReadAll(rawPath, raw);
         ReadAll(infoPath, info);
@@ -360,7 +408,7 @@ int wmain(int argc, wchar_t** argv)
             static const wchar_t* const kNames[] = {L"sol", L"ky", L"may", L"axl", L"chipp", L"potemkin", L"faust", L"millia", L"zato", L"ramlethal",
                                                     L"leo", L"nagoriyuki", L"giovanna", L"anji", L"ino", L"goldlewis", L"jacko", L"happychaos",
                                                     L"baiken", L"testament", L"bridget", L"sin", L"bedman", L"asuka", L"johnny", L"elphelt", L"aba",
-                                                    L"slayer", L"dizzy", L"venom", L"unika", L"lucy", L"jam", L"roboky"};
+                                                    L"slayer", L"dizzy", L"venom", L"unika", L"lucy", L"jam", L"roboky", L"ragna"};
             auto charaId = [&](std::wstring v) -> int {
                 std::wstring k;
                 for (wchar_t c : v) if (iswalnum(c)) k += towlower(c);
@@ -428,7 +476,13 @@ int wmain(int argc, wchar_t** argv)
         for (const std::wstring& line : LaunchSettingCVars(LaunchSettingsPath())) job << L"cvar=" << line << L"\n";
     }
 
-    if (SendToRunningGame(jobPath)) {
+    const int sent = SendToRunningGame(jobPath, dll);
+    if (sent == 0) {
+        printf("The open game was started by a GGSTheater in another folder. Close it and try again.\n");
+        if (recorder.ready) rec::Restore(recorder);
+        return 12;
+    }
+    if (sent == 1) {
         printf("Sent to the open game.\n");
         HANDLE open = nullptr;
         if (HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0); snap != INVALID_HANDLE_VALUE) {

@@ -1,6 +1,7 @@
 #include <windows.h>
 #include <d3d11.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <tlhelp32.h>
 #include <algorithm>
 #include <atomic>
@@ -767,7 +768,7 @@ void OpenPlayer(const std::string& id, const std::string& name)
 
 ID3D11ShaderResourceView* MakeAvatar(const std::vector<uint8_t>& png)
 {
-    if (png.empty()) return nullptr;
+    if (png.empty() || png.size() > (8u << 20)) return nullptr;
     static bool com = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)) || true;
     (void)com;
     IWICImagingFactory* wic = nullptr;
@@ -783,7 +784,7 @@ ID3D11ShaderResourceView* MakeAvatar(const std::vector<uint8_t>& png)
         SUCCEEDED(wic->CreateDecoderFromStream(stream, nullptr, WICDecodeMetadataCacheOnLoad, &dec)) && SUCCEEDED(dec->GetFrame(0, &frame)) &&
         SUCCEEDED(wic->CreateFormatConverter(&conv)) &&
         SUCCEEDED(conv->Initialize(frame, GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)) &&
-        SUCCEEDED(conv->GetSize(&w, &h)) && w && h) {
+        SUCCEEDED(conv->GetSize(&w, &h)) && w && h && w <= 1024 && h <= 1024) {
         px.resize(static_cast<size_t>(w) * h * 4);
         if (FAILED(conv->CopyPixels(nullptr, w * 4, static_cast<UINT>(px.size()), px.data()))) px.clear();
     }
@@ -986,10 +987,9 @@ void DrawPlayerTab()
             std::vector<Picked> items;
             for (auto it = s.games.rbegin(); it != s.games.rend(); ++it) items.push_back(OnlineItem(g_pu.games[*it].r));
             ImGui::PushID(static_cast<int>(si));
-            char head[512];
-            sprintf_s(head, "%s   %s   vs %s (%s, %s)   %d - %d   %s   %s", LocalDate(s.date).c_str(), player::RatingText(oldest.me.score).c_str(),
-                      s.oppName.c_str(), api::CharaName(s.oppChara), player::RatingText(oldest.opp.score).c_str(), s.wins, s.losses,
-                      change(s.hasChange, s.change).c_str(), api::MatchType(oldest.r.mode, oldest.r.floor).c_str());
+            const std::string head = LocalDate(s.date) + "   " + player::RatingText(oldest.me.score) + "   vs " + s.oppName + " (" + api::CharaName(s.oppChara) + ", " +
+                                     player::RatingText(oldest.opp.score) + ")   " + std::to_string(s.wins) + " - " + std::to_string(s.losses) + "   " +
+                                     change(s.hasChange, s.change) + "   " + api::MatchType(oldest.r.mode, oldest.r.floor);
             ImGui::PushStyleColor(ImGuiCol_Text, s.wins > s.losses ? ImVec4(0.55f, 0.9f, 0.55f, 1) : s.wins < s.losses ? ImVec4(0.95f, 0.55f, 0.55f, 1)
                                                                                                     : ImVec4(0.9f, 0.9f, 0.9f, 1));
             ImGui::PopStyleColor();
@@ -1001,7 +1001,7 @@ void DrawPlayerTab()
             ImGui::SameLine();
             ImGui::PushStyleColor(ImGuiCol_Text, s.wins > s.losses ? ImVec4(0.55f, 0.9f, 0.55f, 1) : s.wins < s.losses ? ImVec4(0.95f, 0.55f, 0.55f, 1)
                                                                                                     : ImVec4(0.9f, 0.9f, 0.9f, 1));
-            const bool open = ImGui::TreeNodeEx("set", ImGuiTreeNodeFlags_SpanAvailWidth, "%s", head);
+            const bool open = ImGui::TreeNodeEx("set", ImGuiTreeNodeFlags_SpanAvailWidth, "%s", head.c_str());
             ImGui::PopStyleColor();
             if (open) {
                 if (ImGui::BeginTable("games", 9, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchProp)) {
@@ -1409,9 +1409,17 @@ void DrawStatusBar()
         ImGui::Text("Last video: %s", lastVideo.c_str());
         ImGui::SameLine();
         if (ImGui::SmallButton("Open folder")) {
-            const std::wstring w = Wide(lastVideo);
-            const std::wstring arg = L"/select,\"" + fs::path(w).make_preferred().wstring() + L"\"";
-            ShellExecuteW(nullptr, L"open", L"explorer.exe", arg.c_str(), nullptr, SW_SHOWNORMAL);
+            const std::wstring w = fs::path(Wide(lastVideo)).make_preferred().wstring();
+            std::error_code ec;
+            const bool localDrive = w.size() > 3 && iswalpha(w[0]) && w[1] == L':' && w[2] == L'\\';
+            const bool clean = std::none_of(w.begin(), w.end(), [](wchar_t c) { return c < 0x20 || c == L'"'; });
+            if (localDrive && clean && fs::is_regular_file(w, ec)) {
+                CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+                if (PIDLIST_ABSOLUTE pidl = ILCreateFromPathW(w.c_str())) {
+                    SHOpenFolderAndSelectItems(pidl, 0, nullptr, 0);
+                    ILFree(pidl);
+                }
+            }
         }
     }
     if (ImGui::BeginChild("log", ImVec2(0, 150), ImGuiChildFlags_Borders)) {
