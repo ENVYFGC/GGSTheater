@@ -175,13 +175,13 @@ inline bool SearchPlayers(const Session& se, const std::string& name, std::vecto
 }
 
 struct Filter {
-    int sort = 1, page = 0, count = 20, chara1 = -1, chara2 = -1, mode = -1, rankFrom = 0, rankTo = 22, floorFrom = 0, floorTo = 99;
+    int sort = 1, page = 0, count = 20, chara1 = -1, chara2 = -1, control1 = -1, control2 = -1, mode = -1, rankFrom = 0, rankTo = 22, floorFrom = 0, floorTo = 99;
     std::string userId;
 };
 
 struct Side {
     std::string id, name;
-    int chara = -1, rank = 0;
+    int chara = -1, control = -1, rank = 0;
     int64_t score = 0;
 };
 
@@ -200,7 +200,7 @@ inline bool ListReplays(const Session& se, const Filter& f, std::vector<Replay>&
     const bool ranked = f.mode == 7;
     const Value search = Value::Arr({Value::Int(-1), Value::Int(0), Value::Int(ranked ? f.rankFrom : 0), Value::Int(ranked ? f.rankTo : 22),
                                      Value::Int(f.mode == 1 ? f.floorFrom : 0), Value::Int(f.mode == 1 ? f.floorTo : 99), Value::Arr(users), Value::Int(f.chara1),
-                                     Value::Int(f.chara1 >= 0 ? f.chara2 : -1), Value::Int(-1), Value::Int(-1), Value::Int(0), Value::Int(0), Value::Int(f.mode)});
+                                     Value::Int(f.control1), Value::Int(f.chara2), Value::Int(f.control2), Value::Int(0), Value::Int(0), Value::Int(f.mode)});
     mp::Value out;
     if (!Call(se, "catalog/get_replay", Value::Arr({Value::Int(f.sort), Value::Int(f.page), Value::Int(f.count), search, Value::Int(6)}), out, err))
         return false;
@@ -210,9 +210,13 @@ inline bool ListReplays(const Session& se, const Filter& f, std::vector<Replay>&
         r.id = e[0].AsUInt();
         r.version = static_cast<int>(e[1].AsInt());
         r.floor = static_cast<int>(e[2].AsInt());
-        r.p1.chara = static_cast<int>(e[3].AsInt());
-        r.p2.chara = static_cast<int>(e[4].AsInt());
         const size_t pb = e[5].IsArr() ? 5 : 7;
+        r.p1.chara = static_cast<int>(e[3].AsInt());
+        r.p2.chara = static_cast<int>(e[pb == 7 ? 5 : 4].AsInt());
+        if (pb == 7) {
+            r.p1.control = static_cast<int>(e[4].AsInt());
+            r.p2.control = static_cast<int>(e[6].AsInt());
+        }
         for (size_t k = 0; k < 2; ++k) {
             const Value& u = e[pb + k];
             Side& s = k == 0 ? r.p1 : r.p2;
@@ -228,6 +232,11 @@ inline bool ListReplays(const Session& se, const Filter& f, std::vector<Replay>&
         rows.push_back(r);
     }
     return true;
+}
+
+inline const char* ControlName(int c)
+{
+    return c == 0 ? "Classic" : c == 1 ? "Nexus" : "";
 }
 
 inline const char* CharaName(int id)

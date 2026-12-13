@@ -521,7 +521,7 @@ void RankCombo(const char* label, int* value)
 
 struct SearchUi {
     char name[64] = {};
-    int chara1 = -1, chara2 = -1, mode = 0, rankLo = 1, rankHi = 22, floorLo = 1, floorHi = 99, page = 1, count = 20;
+    int chara1 = -1, chara2 = -1, control1 = 0, control2 = 0, mode = 0, rankLo = 1, rankHi = 22, floorLo = 1, floorHi = 99, page = 1, count = 20;
 };
 
 SearchUi su;
@@ -620,6 +620,8 @@ api::Filter BuildFilter()
     api::Filter f;
     f.chara1 = su.chara1;
     f.chara2 = su.chara1 >= 0 ? su.chara2 : -1;
+    f.control1 = su.control1 - 1;
+    f.control2 = su.chara1 >= 0 ? su.control2 - 1 : -1;
     f.mode = su.mode == 2 ? 7 : su.mode == 1 ? 1 : -1;
     f.floorFrom = su.floorLo;
     f.floorTo = su.floorHi < su.floorLo ? su.floorLo : su.floorHi;
@@ -1059,10 +1061,17 @@ void DrawSearchTab()
     ImGui::InputTextWithHint("Player name", "exact name (optional)", su.name, sizeof(su.name));
     ImGui::SameLine(0, 30);
     ImGui::PushItemWidth(160);
+    static const char* const controls[] = {"Any controls", "Classic", "Nexus"};
     CharaCombo("Character 1", &su.chara1);
     ImGui::SameLine();
+    ImGui::SetNextItemWidth(110);
+    ImGui::Combo("##controls1", &su.control1, controls, 3);
+    ImGui::SameLine(0, 20);
     ImGui::BeginDisabled(su.chara1 < 0);
     CharaCombo("Character 2", &su.chara2);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(110);
+    ImGui::Combo("##controls2", &su.control2, controls, 3);
     ImGui::EndDisabled();
     ImGui::PopItemWidth();
     const char* modes[] = {"All matches", "Duel Tower", "Ranked match"};
@@ -1175,7 +1184,10 @@ void DrawSearchTab()
                 if (won) ImGui::PopStyleColor();
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Open player page");
                 ImGui::TableNextColumn();
-                ImGui::TextUnformatted(api::CharaName(s.chara));
+                if (s.control >= 0)
+                    ImGui::Text("%s (%s)", api::CharaName(s.chara), api::ControlName(s.control));
+                else
+                    ImGui::TextUnformatted(api::CharaName(s.chara));
                 ImGui::TableNextColumn();
                 if (r.mode == 1)
                     ImGui::TextDisabled("-");

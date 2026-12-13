@@ -1149,8 +1149,8 @@ bool DownloadList(Game& g)
     put(0x0C, f.page);
     put(0x10, f.count);
     put(0x14, f.chara1);
-    put(0x18, f.chara1 >= 0 ? f.chara2 : -1);
-    put(0x1C, -1);
+    put(0x18, -1);
+    put(0x1C, f.chara1 >= 0 ? f.chara2 : -1);
     put(0x20, -1);
     put(0x2C, f.mode);
     put(0x30, f.mode == 7 ? f.rankFrom : 0);
@@ -1200,7 +1200,8 @@ bool DownloadList(Game& g)
         const uint64_t id = *reinterpret_cast<const uint64_t*>(it);
         std::ostringstream line;
         line << id << "\tver=" << *reinterpret_cast<const int32_t*>(it + 8) << "\tfloor=" << *reinterpret_cast<const int32_t*>(it + 0xC)
-             << "\tp1chara=" << *reinterpret_cast<const int32_t*>(it + 0x10) << "\tp2chara=" << *reinterpret_cast<const int32_t*>(it + 0x14)
+             << "\tp1chara=" << *reinterpret_cast<const int32_t*>(it + 0x10) << "\tp2chara=" << *reinterpret_cast<const int32_t*>(it + 0x18)
+             << "\tp1controls=" << *reinterpret_cast<const int32_t*>(it + 0x14) << "\tp2controls=" << *reinterpret_cast<const int32_t*>(it + 0x1C)
              << "\tp1=" << gameString(it + 0x20 + 0x20) << "\tp2=" << gameString(it + 0xB0 + 0x20)
              << "\tp1id=" << gameString(it + 0x20) << "\tp2id=" << gameString(it + 0xB0)
              << "\tresult=" << *reinterpret_cast<const int32_t*>(it + 0x140) << "\tmode=" << *reinterpret_cast<const int32_t*>(it + 0x168)
